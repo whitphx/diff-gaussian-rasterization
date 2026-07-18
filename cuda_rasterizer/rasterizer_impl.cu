@@ -152,6 +152,22 @@ void CudaRasterizer::Rasterizer::markVisible(
 		present);
 }
 
+// The cub size queries below write their result through an output
+// parameter and report failure only through their return value. If the
+// query fails (e.g. the binary contains no kernel image for the current
+// GPU), the size variable keeps its uninitialized stack value, and the
+// caller's buffer resize surfaces as a nonsensical multi-terabyte
+// allocation error instead of the underlying CUDA error. Check the
+// status and zero-initialize the sizes so failures are reported clearly.
+static void checkCudaStatus(cudaError_t status, const char* what)
+{
+	if (status != cudaSuccess)
+	{
+		std::cerr << "\n[CUDA ERROR] " << what << ": " << cudaGetErrorString(status);
+		throw std::runtime_error(cudaGetErrorString(status));
+	}
+}
+
 CudaRasterizer::GeometryState CudaRasterizer::GeometryState::fromChunk(char*& chunk, size_t P)
 {
 	GeometryState geom;
@@ -163,7 +179,10 @@ CudaRasterizer::GeometryState CudaRasterizer::GeometryState::fromChunk(char*& ch
 	obtain(chunk, geom.conic_opacity, P, 128);
 	obtain(chunk, geom.rgb, P * 3, 128);
 	obtain(chunk, geom.tiles_touched, P, 128);
-	cub::DeviceScan::InclusiveSum(nullptr, geom.scan_size, geom.tiles_touched, geom.tiles_touched, P);
+	geom.scan_size = 0;
+	checkCudaStatus(
+		cub::DeviceScan::InclusiveSum(nullptr, geom.scan_size, geom.tiles_touched, geom.tiles_touched, P),
+		"cub::DeviceScan::InclusiveSum size query");
 	obtain(chunk, geom.scanning_space, geom.scan_size, 128);
 	obtain(chunk, geom.point_offsets, P, 128);
 	return geom;
@@ -185,10 +204,13 @@ CudaRasterizer::BinningState CudaRasterizer::BinningState::fromChunk(char*& chun
 	obtain(chunk, binning.point_list_unsorted, P, 128);
 	obtain(chunk, binning.point_list_keys, P, 128);
 	obtain(chunk, binning.point_list_keys_unsorted, P, 128);
-	cub::DeviceRadixSort::SortPairs(
-		nullptr, binning.sorting_size,
-		binning.point_list_keys_unsorted, binning.point_list_keys,
-		binning.point_list_unsorted, binning.point_list, P);
+	binning.sorting_size = 0;
+	checkCudaStatus(
+		cub::DeviceRadixSort::SortPairs(
+			nullptr, binning.sorting_size,
+			binning.point_list_keys_unsorted, binning.point_list_keys,
+			binning.point_list_unsorted, binning.point_list, P),
+		"cub::DeviceRadixSort::SortPairs size query");
 	obtain(chunk, binning.list_sorting_space, binning.sorting_size, 128);
 	return binning;
 }

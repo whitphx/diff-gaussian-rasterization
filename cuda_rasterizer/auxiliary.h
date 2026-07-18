@@ -163,8 +163,24 @@ __forceinline__ __device__ bool in_frustum(int idx,
 	return true;
 }
 
+// The launch check (cudaGetLastError) is unconditional: it is nearly free
+// (no device synchronization) and catches synchronous launch failures such
+// as "no kernel image is available for execution on the device" and
+// "invalid configuration argument". Without it, a failed kernel launch with
+// debug=false leaves downstream buffers uninitialized, and the failure
+// surfaces later as a nonsensical multi-terabyte allocation error or as
+// silently black renders. The cudaDeviceSynchronize-based check, which is
+// expensive and also detects asynchronous execution errors, stays behind
+// the debug flag.
 #define CHECK_CUDA(A, debug) \
-A; if(debug) { \
+A; { \
+auto launch_ret = cudaGetLastError(); \
+if (launch_ret != cudaSuccess) { \
+std::cerr << "\n[CUDA ERROR] in " << __FILE__ << "\nLine " << __LINE__ << ": " << cudaGetErrorString(launch_ret); \
+throw std::runtime_error(cudaGetErrorString(launch_ret)); \
+} \
+} \
+if(debug) { \
 auto ret = cudaDeviceSynchronize(); \
 if (ret != cudaSuccess) { \
 std::cerr << "\n[CUDA ERROR] in " << __FILE__ << "\nLine " << __LINE__ << ": " << cudaGetErrorString(ret); \
